@@ -5,3 +5,6 @@ __pycache__/
 checkpoints/
 data/
 .genomic_benchmarks/
+build/
+dist/
+*.egg-info/
