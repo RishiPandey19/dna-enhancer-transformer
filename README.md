@@ -58,7 +58,7 @@ python -m dna_enhancer_transformer.smoke_test
 ## Train The Classifier
 
 ```bash
-python -m dna_enhancer_transformer.train --epochs 5
+python -m dna_enhancer_transformer.train --epochs 5 --data-dir data
 ```
 
 CPU-friendly defaults are used. For a faster first run:
@@ -66,6 +66,7 @@ CPU-friendly defaults are used. For a faster first run:
 ```bash
 python -m dna_enhancer_transformer.train \
   --epochs 1 \
+  --data-dir data \
   --max-train-samples 1000 \
   --max-test-samples 300
 ```
@@ -152,7 +153,7 @@ The classifier answers whether a full sequence looks like an enhancer. The gener
 Train it like this:
 
 ```bash
-python -m dna_enhancer_transformer.train_generative --epochs 5
+python -m dna_enhancer_transformer.train_generative --epochs 5 --data-dir data
 ```
 
 For a fast first run:
@@ -160,6 +161,7 @@ For a fast first run:
 ```bash
 python -m dna_enhancer_transformer.train_generative \
   --epochs 1 \
+  --data-dir data \
   --max-train-samples 1000 \
   --max-test-samples 300
 ```
