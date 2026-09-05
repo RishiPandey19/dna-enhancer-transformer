@@ -1,52 +1,103 @@
 # DNA Enhancer Transformer
 
-A small Karpathy-style Transformer adapted for genomic sequence classification.
+A compact Transformer classifier for genomic DNA sequences. The model reads short nucleotide strings and predicts whether each sequence is a human enhancer or a negative example from the `human_enhancers_cohn` Genomic Benchmarks dataset.
 
-Instead of predicting the next character in text, this project reads short DNA
-sequences and predicts whether each sequence is a human enhancer or a negative
-example from the `human_enhancers_cohn` Genomic Benchmarks dataset.
+This project adapts the core idea of a small character-level Transformer to biological sequence classification: DNA bases are tokenized as sequence inputs, passed through a PyTorch Transformer encoder, and evaluated with classification metrics such as accuracy, F1, and AUROC.
 
-## What is inside
+## Highlights
 
-- `src/dna_enhancer_transformer/model.py` - a compact Transformer classifier
-- `src/dna_enhancer_transformer/tokenizer.py` - DNA tokenization for `A/C/G/T/N`
-- `src/dna_enhancer_transformer/data.py` - Genomic Benchmarks loading
-- `src/dna_enhancer_transformer/train.py` - training and evaluation
-- `src/dna_enhancer_transformer/predict.py` - command-line prediction
-- `src/dna_enhancer_transformer/api.py` - FastAPI prediction server
+- PyTorch Transformer classifier built for DNA sequence inputs
+- Tokenizer for `A`, `C`, `G`, `T`, and unknown `N` bases
+- Reproducible data loading from the Genomic Benchmarks `human_enhancers_cohn` task
+- Training loop with checkpointing and per-epoch JSON metrics
+- Command-line prediction from a saved checkpoint
+- FastAPI endpoint for serving enhancer predictions
+- Optional generative model that learns next-base DNA sequence modeling
+
+## Repository Structure
+
+```text
+dna-enhancer-transformer/
+  src/dna_enhancer_transformer/
+    api.py                 # FastAPI prediction server
+    data.py                # Genomic Benchmarks dataset loading
+    generate.py            # DNA sequence generation from a generative checkpoint
+    model.py               # Transformer model definitions
+    predict.py             # command-line enhancer prediction
+    smoke_test.py          # quick model-forward-pass check
+    tokenizer.py           # DNA tokenizer
+    train.py               # classifier training and evaluation
+    train_generative.py    # next-base generative training
+  .env.example
+  .gitignore
+  pyproject.toml
+  requirements.txt
+  setup.py
+```
 
 ## Setup
 
 ```bash
-cd outputs/dna-enhancer-transformer
+git clone https://github.com/RishiPandey19/dna-enhancer-transformer.git
+cd dna-enhancer-transformer
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 ```
 
-## Train
+The first training run downloads the `human_enhancers_cohn` dataset through the `genomic-benchmarks` package.
 
-Before downloading the dataset, you can check that the model code runs:
+## Quick Smoke Test
+
+Before downloading the dataset, run a fast check that the tokenizer and model forward pass work:
 
 ```bash
 python -m dna_enhancer_transformer.smoke_test
 ```
 
+## Train The Classifier
+
 ```bash
 python -m dna_enhancer_transformer.train --epochs 5
 ```
 
-The first run downloads `human_enhancers_cohn` through the
-`genomic-benchmarks` package. Checkpoints are saved in `checkpoints/`.
-
-CPU-friendly defaults are used. On a laptop, start with 3-5 epochs. For a
-faster smoke test:
+CPU-friendly defaults are used. For a faster first run:
 
 ```bash
-python -m dna_enhancer_transformer.train --epochs 1 --max-train-samples 1000 --max-test-samples 300
+python -m dna_enhancer_transformer.train \
+  --epochs 1 \
+  --max-train-samples 1000 \
+  --max-test-samples 300
 ```
 
-## Predict from the command line
+Training prints JSON metrics for every epoch:
+
+```json
+{
+  "epoch": 1,
+  "train": {
+    "loss": 0.69,
+    "accuracy": 0.54,
+    "f1": 0.57,
+    "auroc": 0.58
+  },
+  "test": {
+    "loss": 0.68,
+    "accuracy": 0.56,
+    "f1": 0.59,
+    "auroc": 0.60
+  }
+}
+```
+
+Checkpoints are saved in `checkpoints/`:
+
+- `checkpoints/best.pt` uses the best validation AUROC seen during training.
+- `checkpoints/last.pt` stores the final epoch state.
+
+The example metrics above show the output format only. Final values depend on the training sample size, epoch count, hardware, and random initialization.
+
+## Predict From The Command Line
 
 ```bash
 python -m dna_enhancer_transformer.predict \
@@ -54,7 +105,20 @@ python -m dna_enhancer_transformer.predict \
   --sequence ACGTACGTACGTACGT
 ```
 
-## Run the API
+Example response:
+
+```python
+{
+  'label': 'enhancer',
+  'probability': 0.83,
+  'class_probabilities': {
+    'negative': 0.17,
+    'enhancer': 0.83
+  }
+}
+```
+
+## Run The API
 
 ```bash
 uvicorn dna_enhancer_transformer.api:app --host 127.0.0.1 --port 8000
@@ -81,19 +145,9 @@ Response shape:
 }
 ```
 
-## Train a generative DNA model
+## Train A Generative DNA Model
 
-The classifier answers:
-
-```text
-Is this sequence an enhancer?
-```
-
-The generative model answers a different question:
-
-```text
-Given the DNA bases so far, what base probably comes next?
-```
+The classifier answers whether a full sequence looks like an enhancer. The generative model answers a different sequence-modeling question: given the DNA bases so far, what base is likely to come next?
 
 Train it like this:
 
@@ -110,11 +164,7 @@ python -m dna_enhancer_transformer.train_generative \
   --max-test-samples 300
 ```
 
-That saves:
-
-```text
-checkpoints/generative_best.pt
-```
+That saves `checkpoints/generative_best.pt`.
 
 Generate a DNA-like sequence:
 
@@ -125,13 +175,8 @@ python -m dna_enhancer_transformer.generate \
   --length 200
 ```
 
-Lower `--temperature`, such as `0.6`, makes output more conservative. Higher
-temperature, such as `1.2`, makes output more random.
+Lower `--temperature`, such as `0.6`, makes output more conservative. Higher temperature, such as `1.2`, makes output more random.
 
-## Notes
+## Scope And Limitations
 
-This is intentionally educational rather than state-of-the-art. Stronger
-genomic models often use k-mer tokenization, convolutional front ends,
-bidirectional attention, or pretrained DNA foundation models. This version keeps
-the spirit of the video model: small, readable, and built mostly from basic
-PyTorch parts.
+This is a readable educational implementation, not a state-of-the-art genomics model. Stronger genomic models often use k-mer tokenization, convolutional front ends, bidirectional attention, larger pretraining corpora, or DNA foundation-model embeddings. This repository keeps the model small enough to inspect and train locally while still showing the full ML workflow from data loading to serving.
