@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import product
 
 import torch
 
@@ -14,17 +15,25 @@ class DNATokenizer:
     pad_token: str = "<PAD>"
     cls_token: str = "<CLS>"
     unk_token: str = "N"
+    triplets: bool = False
+    overlapping: bool = False
 
     def __post_init__(self) -> None:
-        vocab = {
-            self.pad_token: 0,
-            self.cls_token: 1,
-            "A": 2,
-            "C": 3,
-            "G": 4,
-            "T": 5,
-            self.unk_token: 6,
-        }
+        if self.triplets:
+            tokens = (self.pad_token, self.cls_token, self.unk_token, *(
+                "".join(bases) for bases in product("ACGT", repeat=3)
+            ))
+            vocab = {token: idx for idx, token in enumerate(tokens)}
+        else:
+            vocab = {
+                self.pad_token: 0,
+                self.cls_token: 1,
+                "A": 2,
+                "C": 3,
+                "G": 4,
+                "T": 5,
+                self.unk_token: 6,
+            }
         object.__setattr__(self, "vocab", vocab)
         object.__setattr__(self, "id_to_token", {idx: tok for tok, idx in vocab.items()})
 
@@ -44,10 +53,18 @@ class DNATokenizer:
         cleaned = sequence.upper().strip()
         usable_length = max(self.max_length - 1, 0)
         token_ids = [self.cls_id]
-        token_ids.extend(self.vocab.get(base, self.vocab[self.unk_token]) for base in cleaned[:usable_length])
+        if self.triplets:
+            cleaned = cleaned[:usable_length]
+            stride = 1 if self.overlapping else 3
+            tokens = (cleaned[i:i + 3] for i in range(0, len(cleaned) - 2, stride))
+            output_length = 1 + len(range(0, usable_length - 2, stride))
+        else:
+            tokens = cleaned[:usable_length]
+            output_length = self.max_length
+        token_ids.extend(self.vocab.get(token, self.vocab[self.unk_token]) for token in tokens)
 
         attention_mask = [1] * len(token_ids)
-        padding_needed = self.max_length - len(token_ids)
+        padding_needed = output_length - len(token_ids)
         if padding_needed > 0:
             token_ids.extend([self.pad_id] * padding_needed)
             attention_mask.extend([0] * padding_needed)
