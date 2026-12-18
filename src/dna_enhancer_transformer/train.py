@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import argparse
 import json
+from copy import deepcopy
+from itertools import product
 from pathlib import Path
 
 import torch
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+from sklearn.model_selection import train_test_split
 from torch import nn
 
-from .data import LABEL_NAMES, make_dataloaders
+from .data import LABEL_NAMES, SequenceDataset, limit_examples_by_class, load_examples
 from .model import DNAEnhancerTransformer
 from .tokenizer import DNATokenizer
 
@@ -28,6 +33,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--max-train-samples", type=int, default=None)
     parser.add_argument("--max-test-samples", type=int, default=None)
+    parser.add_argument("--validation-fraction", type=float, default=0.2)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--compare-baseline", action="store_true")
+    parser.add_argument("--tokenization", choices=("triplet", "overlapping", "character"), default="triplet")
     return parser.parse_args()
 
 
@@ -100,7 +109,11 @@ def save_checkpoint(
         {
             "model_state_dict": model.state_dict(),
             "model_config": model.config,
-            "tokenizer_config": {"max_length": tokenizer.max_length},
+            "tokenizer_config": {
+                "max_length": tokenizer.max_length,
+                "triplets": tokenizer.triplets,
+                "overlapping": tokenizer.overlapping,
+            },
             "label_names": LABEL_NAMES,
             "metrics": metrics,
         },
@@ -110,19 +123,33 @@ def save_checkpoint(
 
 def main() -> None:
     args = parse_args()
+    if args.epochs < 1 or not 0 < args.validation_fraction < 1:
+        raise SystemExit("Use at least one epoch and a validation fraction between 0 and 1.")
+    torch.manual_seed(args.seed)
     device = choose_device()
-    tokenizer = DNATokenizer(max_length=args.max_length)
-    train_loader, test_loader = make_dataloaders(
-        tokenizer=tokenizer,
-        batch_size=args.batch_size,
-        data_dir=args.data_dir,
-        max_train_samples=args.max_train_samples,
-        max_test_samples=args.max_test_samples,
+    tokenizer = DNATokenizer(
+        max_length=args.max_length,
+        triplets=args.tokenization != "character",
+        overlapping=args.tokenization == "overlapping",
+    )
+    pool = load_examples("train", data_dir=args.data_dir)
+    if args.max_train_samples is not None:
+        pool = limit_examples_by_class(pool, args.max_train_samples)
+    train, validation = train_test_split(
+        pool, test_size=args.validation_fraction, random_state=args.seed,
+        stratify=[example.label for example in pool],
     )
 
+    def loader(examples, shuffle=False):
+        return torch.utils.data.DataLoader(
+            SequenceDataset(examples, tokenizer), batch_size=args.batch_size, shuffle=shuffle,
+        )
+
+    train_loader = loader(train, shuffle=True)
+    validation_loader = loader(validation)
     model = DNAEnhancerTransformer(
         vocab_size=tokenizer.vocab_size,
-        max_length=args.max_length,
+        max_length=tokenizer.encode("")[0].numel(),
         embed_dim=args.embed_dim,
         num_heads=args.num_heads,
         num_layers=args.num_layers,
@@ -134,27 +161,73 @@ def main() -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
     best_auroc = -1.0
+    best_state = None
     for epoch in range(1, args.epochs + 1):
         train_metrics = run_epoch(model, train_loader, criterion, device, optimizer)
-        test_metrics = run_epoch(model, test_loader, criterion, device)
+        validation_metrics = run_epoch(model, validation_loader, criterion, device)
         print(
             json.dumps(
                 {
                     "epoch": epoch,
                     "train": train_metrics,
-                    "test": test_metrics,
+                    "validation": validation_metrics,
                 },
                 indent=2,
-            )
+            ),
+            flush=True,
         )
 
-        score = test_metrics.get("auroc", test_metrics["accuracy"])
+        score = validation_metrics["auroc"]
         if score > best_auroc:
             best_auroc = score
-            save_checkpoint(args.checkpoint_dir / "best.pt", model, tokenizer, test_metrics)
+            best_epoch = epoch
+            best_validation = validation_metrics
+            best_state = deepcopy(model.state_dict())
 
-    save_checkpoint(args.checkpoint_dir / "last.pt", model, tokenizer, test_metrics)
-    print(f"Saved best checkpoint to {args.checkpoint_dir / 'best.pt'}")
+    if best_state is None:
+        raise RuntimeError("Validation AUROC is undefined. Use a split containing both classes.")
+    save_checkpoint(args.checkpoint_dir / "last.pt", model, tokenizer, validation_metrics)
+    model.load_state_dict(best_state)
+    test = load_examples("test", data_dir=args.data_dir)
+    if args.max_test_samples is not None:
+        test = limit_examples_by_class(test, args.max_test_samples)
+    test_metrics = run_epoch(model, loader(test), criterion, device)
+    save_checkpoint(args.checkpoint_dir / "best.pt", model, tokenizer, test_metrics)
+    report = {
+        "seed": args.seed,
+        "tokenization": args.tokenization,
+        "samples": {"train": len(train), "validation": len(validation), "test": len(test)},
+        "best_epoch": best_epoch,
+        "transformer": {"validation": best_validation, "test": test_metrics},
+    }
+    if args.compare_baseline:
+        report["3mer_logistic_regression"] = compare_baseline(
+            train, validation, test, args.max_length - 1,
+        )
+    print(json.dumps(report, indent=2), flush=True)
+    (args.checkpoint_dir / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
+
+
+def compare_baseline(train, validation, test, max_bases):
+    def kmers(sequence):
+        sequence = sequence.strip().upper()[:max_bases]
+        return (sequence[i:i + 3] for i in range(len(sequence) - 2))
+
+    vocabulary = ["".join(bases) for bases in product("ACGT", repeat=3)]
+    vectorizer = CountVectorizer(analyzer=kmers, vocabulary=vocabulary, lowercase=False)
+    model = LogisticRegression(max_iter=1000)
+    model.fit(vectorizer.fit_transform(item.sequence for item in train), [item.label for item in train])
+    results = {}
+    for name, examples in (("validation", validation), ("test", test)):
+        features = vectorizer.transform(item.sequence for item in examples)
+        labels = [item.label for item in examples]
+        predictions = model.predict(features)
+        results[name] = {
+            "accuracy": accuracy_score(labels, predictions),
+            "f1": f1_score(labels, predictions, zero_division=0),
+            "auroc": roc_auc_score(labels, model.predict_proba(features)[:, 1]),
+        }
+    return results
 
 
 if __name__ == "__main__":
