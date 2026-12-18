@@ -98,11 +98,39 @@ Checkpoints are saved in `checkpoints/`:
 
 The example metrics above show the output format only. Final values depend on the training sample size, epoch count, hardware, and random initialization.
 
+## Reproduce the overlapping 3-mer benchmark
+
+Run from the project root with the virtual environment active:
+
+```bash
+python -m dna_enhancer_transformer.train \
+  --tokenization overlapping --epochs 5 --seed 42 \
+  --validation-fraction 0.2 --compare-baseline \
+  --checkpoint-dir checkpoints/comparison-overlapping-full-5epochs
+```
+
+The Transformer receives one token per overlapping triplet: `ACGTA` becomes
+`ACG`, `CGT`, `GTA`. Logistic regression receives counts for the 64
+unambiguous triplets from the same input span. Both models use the same
+16,674 training examples, 4,169 validation examples, and 6,948 benchmark test
+examples. Validation AUROC selected the Transformer checkpoint from epoch 4.
+
+| Model | Test accuracy | Test AUROC | Test F1 |
+| --- | ---: | ---: | ---: |
+| Overlapping 3-mer Transformer | 71.37% | 0.7860 | 0.7168 |
+| 3-mer logistic regression | 70.71% | 0.7816 | 0.7026 |
+
+This single-seed run gave the Transformer a 0.0044 AUROC lead. The
+non-overlapping triplet Transformer scored 0.7621 test AUROC on the same split.
+Earlier experiments also used this benchmark test split, so a fresh holdout
+and repeated runs would be needed for a stronger generalization claim.
+The command saves `best.pt` and `comparison.json` in the specified directory.
+
 ## Predict From The Command Line
 
 ```bash
 python -m dna_enhancer_transformer.predict \
-  --checkpoint checkpoints/best.pt \
+  --checkpoint checkpoints/comparison-overlapping-full-5epochs/best.pt \
   --sequence ACGTACGTACGTACGT
 ```
 
@@ -122,7 +150,8 @@ Example response:
 ## Run The API
 
 ```bash
-uvicorn dna_enhancer_transformer.api:app --host 127.0.0.1 --port 8000
+DNA_CHECKPOINT=checkpoints/comparison-overlapping-full-5epochs/best.pt \
+  python -m uvicorn dna_enhancer_transformer.api:app --host 127.0.0.1 --port 8000
 ```
 
 Then call it:
