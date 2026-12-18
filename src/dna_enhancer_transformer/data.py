@@ -122,6 +122,11 @@ def _read_examples_from_downloaded_dataset(dataset_dir: Path, split: str) -> lis
 
 
 def load_examples(split: str, data_dir: str | Path | None = None) -> list[Example]:
+    root = Path(data_dir).expanduser() if data_dir else Path.home() / ".genomic_benchmarks"
+    cached = root / DATASET_NAME
+    if all((cached / name).is_dir() for name in ("train", "test")):
+        return _read_examples_from_downloaded_dataset(cached, split)
+
     try:
         from genomic_benchmarks.loc2seq import download_dataset
     except ImportError as exc:
@@ -129,7 +134,6 @@ def load_examples(split: str, data_dir: str | Path | None = None) -> list[Exampl
             "Install dependencies first: pip install -r requirements.txt"
         ) from exc
 
-    root = Path(data_dir).expanduser() if data_dir else Path.home() / ".genomic_benchmarks"
     try:
         dataset_dir = download_dataset(DATASET_NAME, version=0, dest_path=root)
     except TypeError:
