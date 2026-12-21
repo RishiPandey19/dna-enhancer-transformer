@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import gzip
 import json
 from copy import deepcopy
 from itertools import product
@@ -13,7 +15,7 @@ from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 from torch import nn
 
-from .data import LABEL_NAMES, SequenceDataset, limit_examples_by_class, load_examples
+from .data import Example, LABEL_NAMES, SequenceDataset, limit_examples_by_class, load_examples
 from .model import DNAEnhancerTransformer
 from .tokenizer import DNATokenizer
 
@@ -36,6 +38,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--compare-baseline", action="store_true")
+    parser.add_argument("--external-test", type=Path, help="Gzipped benchmark CSV with seq and label columns.")
     parser.add_argument("--tokenization", choices=("triplet", "overlapping", "character"), default="triplet")
     return parser.parse_args()
 
@@ -200,15 +203,45 @@ def main() -> None:
         "best_epoch": best_epoch,
         "transformer": {"validation": best_validation, "test": test_metrics},
     }
+    external = {}
+    if args.external_test:
+        if args.max_train_samples is not None or args.max_test_samples is not None:
+            parser_message = "External evaluation requires uncapped Cohn splits for overlap screening."
+            raise ValueError(parser_message)
+        holdout, removed = load_external_test(args.external_test, pool + test)
+        external["external_test"] = holdout
+        report["external_samples"] = {"retained": len(holdout), "removed": removed}
+        report["transformer"]["external_test"] = run_epoch(model, loader(holdout), criterion, device)
     if args.compare_baseline:
         report["3mer_logistic_regression"] = compare_baseline(
-            train, validation, test, args.max_length - 1,
+            train, validation, test, args.max_length - 1, external,
         )
     print(json.dumps(report, indent=2), flush=True)
     (args.checkpoint_dir / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
-def compare_baseline(train, validation, test, max_bases):
+def load_external_test(path, reference):
+    complement = str.maketrans("ACGT", "TGCA")
+
+    def canonical(sequence):
+        return min(sequence, sequence.translate(complement)[::-1])
+
+    seen = {canonical(example.sequence.strip().upper()) for example in reference}
+    examples = []
+    removed = 0
+    with gzip.open(path, "rt", newline="") as stream:
+        for row in csv.DictReader(stream):
+            sequence = row["seq"].strip().upper()
+            key = canonical(sequence)
+            if key in seen:
+                removed += 1
+                continue
+            seen.add(key)
+            examples.append(Example(sequence, int(row["label"])))
+    return examples, removed
+
+
+def compare_baseline(train, validation, test, max_bases, external=None):
     def kmers(sequence):
         sequence = sequence.strip().upper()[:max_bases]
         return (sequence[i:i + 3] for i in range(len(sequence) - 2))
@@ -218,7 +251,8 @@ def compare_baseline(train, validation, test, max_bases):
     model = LogisticRegression(max_iter=1000)
     model.fit(vectorizer.fit_transform(item.sequence for item in train), [item.label for item in train])
     results = {}
-    for name, examples in (("validation", validation), ("test", test)):
+    evaluations = {"validation": validation, "test": test, **(external or {})}
+    for name, examples in evaluations.items():
         features = vectorizer.transform(item.sequence for item in examples)
         labels = [item.label for item in examples]
         predictions = model.predict(features)
