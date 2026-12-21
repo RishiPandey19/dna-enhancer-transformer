@@ -126,6 +126,43 @@ Earlier experiments also used this benchmark test split, so a fresh holdout
 and repeated runs would be needed for a stronger generalization claim.
 The command saves `best.pt` and `comparison.json` in the specified directory.
 
+## Multi-seed external evaluation
+
+Train on Cohn with seeds 42, 43, and 44, selecting each checkpoint by
+Cohn validation AUROC. Score both models on the original Cohn test split
+and the separate Ensembl test split.
+
+```bash
+curl -fL -o /tmp/genomegpt-ensembl-test.csv.gz \
+  https://huggingface.co/datasets/genomic-benchmarks/genomic-benchmarks/resolve/main/v1/human_enhancers_ensembl/human_enhancers_ensembl_test.csv.gz
+
+for seed in 42 43 44; do
+  python -m dna_enhancer_transformer.train --tokenization overlapping \
+    --epochs 5 --seed "$seed" --compare-baseline \
+    --external-test /tmp/genomegpt-ensembl-test.csv.gz \
+    --checkpoint-dir "checkpoints/ensembl-seed-$seed" || break
+done
+```
+
+External evaluation removes exact full-sequence and reverse-complement
+matches to either Cohn split and duplicate external sequences. Partial
+sequence and genomic-coordinate overlaps are outside this check.
+Ensembl uses different enhancer and negative-set definitions, so it
+measures transfer across benchmarks. Each run writes its metrics to
+`comparison.json` in its checkpoint directory.
+
+| Seed | Cohn Transformer AUROC | Cohn logistic AUROC | Ensembl Transformer AUROC | Ensembl logistic AUROC |
+| ---: | ---: | ---: | ---: | ---: |
+| 42 | 0.7860 | 0.7816 | 0.6879 | 0.6916 |
+| 43 | 0.7845 | 0.7811 | 0.6828 | 0.6853 |
+| 44 | 0.7875 | 0.7819 | 0.6849 | 0.6890 |
+| Mean | 0.7860 | 0.7815 | 0.6852 | 0.6886 |
+
+The external set retained 29,436 of 30,970 sequences after screening.
+The Transformer led on Cohn in all three runs by a mean of 0.0045 AUROC.
+Logistic regression led on Ensembl in all three runs by a mean of 0.0034 AUROC.
+The Transformer's advantage on Cohn did not carry over to this external benchmark.
+
 ## Predict From The Command Line
 
 ```bash
